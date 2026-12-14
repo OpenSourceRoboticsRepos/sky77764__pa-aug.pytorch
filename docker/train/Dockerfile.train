@@ -1,0 +1,43 @@
+# GPU training image: KITTI PointPillars (or SECOND) with and without PA-AUG (IROS 2021), using the authors' OpenPCDet
+# integration (sky77764/PA-AUG-MD3D, pinned) with this repository's part_aware_augmentation.py.
+#
+# Build (from the repository root):
+#   docker build -f docker/train/Dockerfile.train -t osrr/sky77764__pa-aug.pytorch:train .
+# Data: KITTI object velodyne + calib + label_2 "training/" folders under <kitti>/training (images are
+# not needed). Prepare infos/GT database, then train PointPillars without and with PA-AUG, same seed and schedule
+# (<out> must exist and be writable by uid 1000; MODEL=second for SECOND):
+#   docker run --rm --gpus all --shm-size=8g -v <kitti>:/data/kitti -v <out>:/out \
+#     -e EPOCHS=80 -e BATCH=4 osrr/sky77764__pa-aug.pytorch:train
+# The script prints the KITTI val AP table of both runs and "[train] RESULT: ..." at the end.
+FROM nvidia/cuda:11.8.0-devel-ubuntu20.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3 python3-dev python3-pip git ca-certificates libgl1 libglib2.0-0 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip3 install --no-cache-dir --upgrade "pip<24" setuptools==69.5.1 wheel \
+ && pip3 install --no-cache-dir torch==2.0.1 torchvision==0.15.2 --index-url https://download.pytorch.org/whl/cu118 \
+ && pip3 install --no-cache-dir spconv-cu118==2.3.6 numpy==1.23.5 numba==0.56.4 llvmlite==0.39.1 \
+        tensorboardX==2.6.2.2 easydict==1.13 pyyaml==6.0.1 scikit-image==0.19.3 tqdm SharedArray==3.2.4 \
+        protobuf==3.20.3
+
+ARG PCDET_COMMIT=a6b7200750baf8be14b19fa0ef339c0644a5ee08
+RUN git clone https://github.com/sky77764/PA-AUG-MD3D.git /opt/pcdet \
+ && git -C /opt/pcdet checkout ${PCDET_COMMIT}
+
+COPY part_aware_augmentation.py /opt/pa-aug/part_aware_augmentation.py
+COPY docker/train /opt/pa-aug/docker/train
+RUN python3 /opt/pa-aug/docker/train/patch_pcdet.py /opt/pcdet /opt/pa-aug
+
+ENV TORCH_CUDA_ARCH_LIST="7.5;8.0;8.6" CUDA_HOME=/usr/local/cuda
+WORKDIR /opt/pcdet
+RUN python3 setup.py develop
+# The fork does not ship the KITTI split files; take them from OpenPCDet (v0.5.2 tag).
+ARG SPLITS=https://raw.githubusercontent.com/open-mmlab/OpenPCDet/v0.5.2/data/kitti/ImageSets
+ADD ${SPLITS}/train.txt ${SPLITS}/val.txt ${SPLITS}/test.txt /opt/kitti_ImageSets/
+
+RUN useradd -m -u 1000 demo && chown -R demo /opt/pcdet /opt/kitti_ImageSets
+USER demo
+ENV NUMBA_CACHE_DIR=/home/demo/.cache/numba
+CMD ["bash", "/opt/pa-aug/docker/train/run_train_compare.sh"]
